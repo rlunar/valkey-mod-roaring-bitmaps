@@ -66,8 +66,8 @@ Notes:
   Its maintainers' open questions are whether to add a new type or encode
   roaring inside strings, whether it belongs in core, and whether to support
   64-bit offsets (its section 10.4). Even if it is merged, it ships only in a
-  future release (RDB 82 is mapped to "9.3" as a placeholder). Users on Valkey
-  8.1–9.2 won't get it.
+  future release (RDB 82 is mapped to "9.3" as a placeholder). Users on
+  released Valkey (up to 9.2) won't get it.
 - **Users have asked for 64-bit** on #1480, for Snowflake IDs and int64
   timestamps. The core PR is 32-bit only.
 - **fjmaco/valkey-roaring** already offers a redis-roaring-compatible Rust
@@ -79,11 +79,11 @@ Notes:
 core proposal: the semantics of the bit commands, a `len` that matches the
 equivalent string's length, explicit conversion, and import/export in the
 portable format. It extends the value range to 64 bits and ships as a module
-that runs on Valkey 8.1 and later.
+that runs on Valkey 9.0 and later.
 
 What this offers over the alternatives:
 
-1. **Available now** on released Valkey (8.1–9.2), with no core change.
+1. **Available now** on released Valkey (9.0–9.2), with no core change.
 2. **Users learn one model.** `RB.BITCOUNT` on a roaring key returns exactly
    what `BITCOUNT` returns on a string holding the same bits. If the core type
    lands, the module's commands map one-to-one onto it.
@@ -134,7 +134,7 @@ covers that), and replacing the core type if it lands.
 | NFR-3 | **Bounded work:** no command creates unbounded containers or CPU work from a small input. Range-producing operations are capped by configuration |
 | NFR-4 | **Memory accounting:** every allocation goes through the Valkey allocator, so `INFO memory` and `maxmemory` are exact. `MEMORY USAGE` tracks the memory `DEL` frees, within a stated tolerance |
 | NFR-5 | **Replication safety:** results depend only on commands and key types, never on node config. Commands replicate verbatim |
-| NFR-6 | **Compatibility:** loads on Valkey 8.1 and later. Opts into atomic slot migration (9.0+) and forkless operations (9.2+) so it never blocks those server features |
+| NFR-6 | **Compatibility:** loads on Valkey 9.0 and later, so atomic slot migration is always available. Opts into it, and into forkless operations (9.2+), so it never blocks those server features |
 | NFR-7 | **Performance:** point operations within about 2× of the core PR's measured times, and set operations far faster than string bitmaps on sparse data. Benchmarks published using the core PR's datasets |
 | NFR-8 | **Portability:** Linux x86_64 and aarch64 (and macOS for development). No dependency outside crates.io besides a C compiler, if the CRoaring engine is chosen |
 
@@ -191,7 +191,7 @@ main production user:
 | Module options, including `HANDLE_ATOMIC_SLOT_MIGRATION` and `HANDLE_FORKLESS` | yes | `ctx.set_module_options(ModuleOptions::...)` |
 | Defrag API | yes | `src/defrag.rs` |
 | Valkey allocator as global allocator | yes | `allocator: (ValkeyAlloc, ValkeyAlloc)` |
-| Version gates | yes | features `min-valkey-compatibility-version-8-0`, `-9-0`, `-9-2` |
+| Version gates | yes | features `min-valkey-compatibility-version-9-0`, `-9-2` |
 | Key specs / `COMMAND DOCS` | partial | first/last/step positions in the macro. Command JSON docs as valkey-bloom does (to confirm) |
 
 ## 10. Risks

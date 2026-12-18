@@ -60,28 +60,34 @@ jobs:
         run: ITERS=500000 cargo test --release --features engine-croaring,engine-roaring -- --nocapture --test-threads 1
 
       - name: Build module variants
+        id: modules
         run: |
           for v in "c:engine-croaring" "cnohook:engine-croaring,no-alloc-hook" "r:engine-roaring"; do
             cargo build -q --release --features "${v#*:}" --target-dir "target/${v%%:*}"
           done
 
       - name: G4 exported symbols
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
         run: scripts/g4_symbols.sh target/c/release/libs1_engines.so target/cnohook/release/libs1_engines.so target/r/release/libs1_engines.so
 
       - name: G3 allocator routing
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
         run: |
           scripts/g3_alloc.sh croaring=target/c/release/libs1_engines.so \
             croaring-nohook=target/cnohook/release/libs1_engines.so roaring-rs=target/r/release/libs1_engines.so
 
       - name: S2 fixtures, Rust readers
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
         run: cargo run -q --release --features engine-croaring,engine-roaring --example s2_fixtures -- verify ../../tests/fixtures/portable64
 
       - name: S2 fixtures, pyroaring reader
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
         run: |
           python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" -q install "pyroaring==$PYROARING_VERSION"
           "$RUNNER_TEMP/py/bin/python" -I ../../tests/fixtures/portable64/producers/pyroaring_fixtures.py verify ../../tests/fixtures/portable64
 
       - name: S2 fixtures, Java readers
+        if: ${{ !cancelled() && steps.modules.outcome == 'success' }}
         run: |
           jar="$RUNNER_TEMP/RoaringBitmap-$ROARING_JAVA_VERSION.jar"
           curl -sfL -o "$jar" "https://repo1.maven.org/maven2/org/roaringbitmap/RoaringBitmap/$ROARING_JAVA_VERSION/RoaringBitmap-$ROARING_JAVA_VERSION.jar"

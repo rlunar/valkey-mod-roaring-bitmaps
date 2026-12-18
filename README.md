@@ -28,7 +28,7 @@ fraction of that space, and make counts and set operations much faster.
   [Roaring portable format](https://roaringbitmap.github.io/RoaringFormatSpec/),
   so the C, C++, Java, Go, Rust and Python libraries can read and write the
   bitmaps directly.
-- **Available now** on Valkey 8.1 and later, with no core change. If a core
+- **Available now** on Valkey 9.0 and later, with no core change. If a core
   bitmap type lands, data moves to it with `RB.EXPORT` → `BITIMPORT`.
 - **Production-grade:** RDB/AOF persistence, replication, cluster with atomic
   slot migration, defrag, lazy free, exact memory accounting, and validated

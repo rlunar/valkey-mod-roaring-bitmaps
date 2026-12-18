@@ -1,7 +1,8 @@
 # M0 results: engine gates (S1) and PORTABLE64 fixtures (S2)
 
-Status: S1 and S2 done on linux aarch64. x86_64 is wired into CI
-(`.github/workflows/m0-spike.yml`) and has not run yet · 2026-12-18 ·
+Status: S1 and S2 done on linux aarch64. On x86_64 (CI,
+`.github/workflows/m0-spike.yml`), G5 and G2 pass, and G3, G4 and S2 wait for
+the rerun after the fixes below · 2026-12-18 ·
 Design: [DESIGN.md](DESIGN.md) §16.1 and §18
 
 ## Summary
@@ -10,8 +11,8 @@ Design: [DESIGN.md](DESIGN.md) §16.1 and §18
 |---|---|---|
 | G2 validated payloads | **pass** with the envelope walker. Alone it accepts trailing bytes | **pass** with the envelope walker. Alone it accepts out-of-order and duplicate buckets |
 | G3 allocator routing | **pass** on jemalloc servers. **Fails the alignment contract on libc-malloc servers**, fix below | **pass** |
-| G4 exported symbols | **pass** | **pass** |
-| G5 stable Rust build | **pass** on aarch64. x86_64 in CI | **pass** on aarch64. x86_64 in CI |
+| G4 exported symbols | **pass** on aarch64. x86_64 needed a link flag, rerun pending | **pass** on aarch64. x86_64 needed a link flag, rerun pending |
+| G5 stable Rust build | **pass** on aarch64 and x86_64 | **pass** on aarch64 and x86_64 |
 | S2 fixtures | reads all 55 files, writes the canonical bytes | reads all 55 files, writes the canonical bytes |
 
 Both engines clear the early gates, so both stay in the bake-off. The work
@@ -41,7 +42,7 @@ Each engine's safe path is `Bitmap64::try_deserialize::<Portable>`
 `roaring64_bitmap_internal_validate`) or `RoaringTreemap::deserialize_from`.
 Both get an exact-size check.
 
-**Crafted payloads** (28 cases, in `tests/g2_payloads.rs`). Both engines reject
+**Crafted payloads** (28 cases, in `spikes/s1-engines/tests/g2_payloads.rs`). Both engines reject
 truncation, bad counts, bad cookies, unsorted or duplicate container keys or
 array values, bitset cardinality mismatches, and zero, overlapping, adjacent
 or out-of-range runs. They differ on these:
@@ -70,7 +71,7 @@ engines refused.
 
 **Conclusion:** neither engine's own path is enough, for different reasons.
 The envelope walker (`spikes/s1-engines/src/envelope.rs`, the seed of
-`codec.rs`) defines the module's acceptance set: CRoaring's, which is also
+`src/codec.rs`) defines the module's acceptance set: CRoaring's, which is also
 core's, plus the domain check. It allocates nothing in proportion to declared
 sizes and returns the statistics §8 needs: cardinality, max, and the largest
 run count (for the 2,047-run rule).
@@ -125,16 +126,30 @@ against CRoaring's ART. The bake-off (§16) measures this properly.
 
 ## G4: exported symbols
 
-All three builds export only `RedisModule_OnLoad` and `RedisModule_OnUnload`.
-CRoaring is linked in with local visibility, so there are no `roaring_*`
-dynamic symbols, and it can't clash with core's CRoaring (valkey#5344) or with
-another module. Check: `scripts/g4_symbols.sh`.
+On aarch64, all three builds export only `RedisModule_OnLoad` and
+`RedisModule_OnUnload`. CRoaring is linked in with local visibility, so there
+are no `roaring_*` dynamic symbols, and it can't clash with core's CRoaring
+(valkey#5344) or with another module. Check:
+`spikes/s1-engines/scripts/g4_symbols.sh`.
+
+On x86_64 the first CI run also exported
+`__start_linkm2_CLIENT_CHANGED_SERVER_EVENTS_LIST`. That is the linker-generated
+start of a section used by valkey-module's `linkme` registries. Since 1.90,
+Rust links x86_64 linux with lld, which exports these symbols, while GNU ld on
+aarch64 doesn't. It's harmless in practice, because Valkey opens modules with
+`RTLD_LOCAL`, but it breaks the gate. The fix is in
+`spikes/s1-engines/build.rs`, which links with
+`-z start-stop-visibility=hidden` (accepted by both linkers). It's verified
+with GNU ld here, and the lld rerun is pending. The module needs the same
+flag (DESIGN §17).
 
 ## G5: build
 
-Stable Rust 1.98.1 on linux aarch64: both engines and all variants build.
-x86_64 needs a CI run. This host has no x86_64 C cross-compiler (croaring-sys
-compiles C) and no qemu. Build note: `valkey-module` runs bindgen, so builds
+Stable Rust on linux aarch64 (here, 1.98.1, and the `ubuntu-24.04-arm`
+runner) and x86_64 (the `ubuntu-24.04` runner): both engines and all variants
+build, and the G2 differential (500k payloads) passes on both architectures.
+This host has no x86_64 C cross-compiler (croaring-sys compiles C) and no
+qemu, so x86_64 runs only in CI. Build note: `valkey-module` runs bindgen, so builds
 need libclang (`libclang-dev` / `clang-libs`).
 
 ## S2: PORTABLE64 interop fixtures
@@ -162,7 +177,7 @@ property to test for.
 | # | Item | When |
 |---|---|---|
 | F1 | C engine aligned allocator via `configure_custom_alloc`. Add the alignment check to G3, on both jemalloc and libc servers | M1 |
-| F2 | Run `m0-spike.yml` on x86_64 (G5) and the AVX2/AVX-512 paths | Next push |
-| F3 | Port `envelope.rs` into `codec.rs`. Keep the crafted matrix and the mutation differential as unit and property tests | M1 |
+| F2 | Confirm G3, G4 and S2 on x86_64 in `.github/workflows/m0-spike.yml` (G5 and G2 already pass), including CRoaring's AVX2/AVX-512 paths | Next push |
+| F3 | Port `spikes/s1-engines/src/envelope.rs` into `src/codec.rs`. Keep the crafted matrix and the mutation differential as unit and property tests | M1 |
 | F4 | Upstream reports (with the maintainer's OK): `ValkeyAlloc` alignment (valkeymodule-rs). `RoaringTreemap::deserialize_from` accepts out-of-order and duplicate buckets (roaring-rs) | After review |
 | F5 | Add Go `roaring64` and 32-bit PORTABLE fixtures (shared with core `BITIMPORT` tests) | M2 |

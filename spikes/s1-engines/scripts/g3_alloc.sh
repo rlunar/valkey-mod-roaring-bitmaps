@@ -19,7 +19,7 @@ mem() { cli INFO memory | tr -d '\r' | awk -F: -v k="$1" '$1==k{print $2}'; }
 printf '| build | engine | baseline used_memory | Δ used_memory after %s builds | Σ PORTABLE64 bytes | Δ/size | Δ after CLEAR | Δ RSS after builds |\n' "$ROUNDS"
 printf '|---|---|---|---|---|---|---|---|\n'
 for spec in "$@"; do
-  name=${spec%%=*}; so=${spec#*=}
+  name=${spec%%=*}; so=$(realpath "${spec#*=}")  # server chdirs to --dir
   PORT=$(( 20000 + RANDOM % 20000 ))
   dir=$(mktemp -d)
   "$SERVER" --bind 127.0.0.1 --port "$PORT" --protected-mode yes \

@@ -6,7 +6,7 @@ Status: draft for review · Last updated: 2026-12-18 (M0 findings) · Background
 
 **Goals**
 
-- Compressed bitmaps on Valkey 8.1 and later, written in Rust on
+- Compressed bitmaps on Valkey 9.0 and later, written in Rust on
   [valkeymodule-rs](https://github.com/valkey-io/valkeymodule-rs).
 - **Core-aligned semantics:** for every command, `RB.<CMD>` on a roaring key
   replies exactly like `<CMD>` on a string key holding the same bits (per
@@ -38,7 +38,8 @@ Status: draft for review · Last updated: 2026-12-18 (M0 findings) · Background
 | D7 | RDB stores the 64-bit **portable** serialization, not a native or frozen format | Stable across library versions and engines, and the same bytes `RB.EXPORT` produces |
 | D8 | All commands replicate verbatim | Results depend only on arguments and key types (core §5) |
 | D9 | Range-producing operations are capped by `rbitmap.max-op-range-bits` | 64-bit `len` makes `NOT` or `CONVERT` unbounded otherwise |
-| D10 | Opt into `HANDLE_IO_ERRORS`, `HANDLE_REPL_ASYNC_LOAD`, `HANDLE_ATOMIC_SLOT_MIGRATION` (9.0+), `HANDLE_FORKLESS` (9.2+) | Never block server features, and support diskless load |
+| D10 | Opt into `HANDLE_IO_ERRORS`, `HANDLE_REPL_ASYNC_LOAD`, `HANDLE_ATOMIC_SLOT_MIGRATION`, `HANDLE_FORKLESS` (9.2+) | Never block server features, and support diskless load |
+| D11 | Minimum server: Valkey 9.0 | Atomic slot migration is always available, so `HANDLE_ATOMIC_SLOT_MIGRATION` is unconditional, and there is no pre-9.0 code path or CI leg. Users on 8.x keep string bitmaps until they upgrade |
 
 ## 3. Architecture
 
@@ -211,7 +212,7 @@ save_slice(payload)       PORTABLE64 serialization (D7)
 **AOF rewrite and atomic slot migration** emit one command per key:
 `RB.IMPORT key <PORTABLE64 payload> FORMAT PORTABLE64 LEN <len>`. A single
 command keeps the key atomic, and `LEN` avoids core's trailing `SETBIT ... 0`.
-Slot migration (9.0+) uses this callback, which is why D10 opts in.
+Atomic slot migration uses this callback, which is why D10 opts in.
 
 **`DUMP` / `RESTORE` / `MIGRATE`** use the RDB callbacks. As in core, a payload
 larger than `proto-max-bulk-len` cannot be sent back as a client argument.
@@ -335,13 +336,13 @@ All counters are `AtomicU64`, because RDB save may run on a background thread
 
 | Valkey | Supported | Notes |
 |---|---|---|
-| 8.1.x | yes | `HANDLE_IO_ERRORS`, `HANDLE_REPL_ASYNC_LOAD` |
-| 9.0.x, 9.1.x | yes | plus `HANDLE_ATOMIC_SLOT_MIGRATION` |
+| 9.0.x, 9.1.x | yes | `HANDLE_IO_ERRORS`, `HANDLE_REPL_ASYNC_LOAD`, `HANDLE_ATOMIC_SLOT_MIGRATION` |
 | 9.2.x, unstable | yes | plus `HANDLE_FORKLESS`: tolerate NULL from opening a key for write (reply `-BUSY`-style error), and keep the RDB save callback read-only |
-| 8.0.x and earlier | no | |
+| 8.1.x and earlier | no | D11 |
 
-Options are set from the server version detected at load, using the SDK's
-version features where possible. Redis compatibility is not a goal.
+`OnLoad` checks the server version and refuses to load below 9.0, with a
+clear log line. Options are set from the server version detected at load,
+using the SDK's version features where possible. Redis compatibility is not a goal.
 
 ## 14. Migration paths
 
@@ -366,8 +367,8 @@ version features where possible. Redis compatibility is not a goal.
 | Benchmarks | engine bake-off (§16). For context only: strings, the core PR branch, fjmaco/valkey-roaring and Redis 8.12 on the core PR §9 datasets, with server-side `commandstats` |
 
 CI (GitHub Actions): fmt, clippy `-D warnings`, `cargo deny`, and unit and
-property tests on every push. Integration tests run on a matrix of Valkey 8.1,
-9.0, 9.1, 9.2 and unstable × x86_64 and aarch64 × **both engines** until the
+property tests on every push. Integration tests run on a matrix of Valkey 9.0,
+9.1, 9.2 and unstable × x86_64 and aarch64 × **both engines** until the
 bake-off decision. After it, the full matrix runs on the chosen engine, and
 the other engine runs only the unit and property suites. Fuzzing runs nightly
 on the chosen engine. A symbol check (`nm -D --defined-only`) asserts that
@@ -458,10 +459,13 @@ recorded), on x86_64 (AVX2/AVX-512 present) and aarch64 (NEON).
 
 - `cargo build --release` produces `target/release/librbitmap.so`. Load it with
   `--loadmodule` or `MODULE LOAD`. Building needs libclang, because
-  valkey-module generates its bindings with bindgen.
+  valkey-module generates its bindings with bindgen. `build.rs` links the
+  cdylib with `-z start-stop-visibility=hidden`. Otherwise lld (Rust's default
+  linker on x86_64 linux) exports the `__start_linkm*` section symbols of the
+  SDK's `linkme` registries (M0, G4).
 - Features: `engine-croaring` / `engine-roaring` (mutually exclusive, enforced
   with `compile_error!`; the default is set by the bake-off),
-  `min-valkey-compatibility-version-8-0` (default), `enable-system-alloc`
+  `min-valkey-compatibility-version-9-0` (default), `enable-system-alloc`
   (tests).
 - Releases: tagged GitHub releases with `.so` artifacts for linux-x86_64 and
   linux-aarch64, checksums and SBOM. A container image is optional (M4).
@@ -471,7 +475,7 @@ recorded), on x86_64 (AVX2/AVX-512 present) and aarch64 (NEON).
 | Milestone | Scope | Exit criteria |
 |---|---|---|
 | **M0: Design + engine gates** | Review these docs. **S1:** check both engines against gates G2–G5 early: croaring 2.9 `Bitmap64` portable serialize, safe deserialize and validate, `configure_rust_alloc` with `ValkeyAlloc`, symbol visibility; roaring-rs `RoaringTreemap` portable 64-bit round trip and validated deserialize. **S2:** cross-language PORTABLE64 fixtures | Both engines clear the early gates, or the blocker is documented. Fixtures pass. **Status:** done on aarch64. Both engines stay in. x86_64 runs in CI ([M0-RESULTS](M0-RESULTS.md)) |
-| **M1: Skeleton (both engines)** | Cargo project, `valkey_module!`, `RoaringEngine` trait + both implementations, type + RDB/free/copy/mem_usage/digest, `RB.SETBIT`, `RB.GETBIT`, `RB.BITCOUNT` (no range), `RB.INFO`, CI matrix × engine | Both builds load on 8.1–9.2 and survive restart and replication |
+| **M1: Skeleton (both engines)** | Cargo project, `valkey_module!`, `RoaringEngine` trait + both implementations, type + RDB/free/copy/mem_usage/digest, `RB.SETBIT`, `RB.GETBIT`, `RB.BITCOUNT` (no range), `RB.INFO`, CI matrix × engine | Both builds load on 9.0–9.2 and survive restart and replication |
 | **M2: Core parity + bake-off** | Ranges, `RB.BITPOS`, `RB.BITOP`, `RB.IMPORT`/`RB.EXPORT`/`RB.CONVERT`, AOF rewrite, events, configs, INFO, differential suite, all on both engines. Then run the bake-off (§16) | Differential suite green on both. `docs/ENGINE-DECISION.md` merged and default engine set |
 | **M3: Hardening (chosen engine)** | Fuzzing, defrag, lazy free, slot migration, forkless, limits, `COMMAND DOCS`, published comparisons with strings, the core PR, fjmaco and Redis 8.12 | No fuzz crashes for 72h of CPU time. Benchmarks published |
 | **M4: Extensions + release** | Phase 4 candidates by demand, migration helpers, keep-or-remove decision for the second engine, v1.0 release | Tagged release with artifacts |
