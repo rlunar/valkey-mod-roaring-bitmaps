@@ -200,7 +200,8 @@ main production user:
 |---|---|---|---|
 | Core PR merges and makes the 32-bit use case redundant | medium | medium | Positioning: 64-bit, older releases, one-to-one migration. Coordinate on #1480 |
 | Core adds 64-bit offsets as well | low–medium | high | Same: aligned semantics make the module a smooth on-ramp. Contribute findings upstream |
-| An engine lacks safe 64-bit deserialize or validate | medium (croaring-rs) | high | Checked early in M0 (S1). A bake-off gate (G2), so the other engine is always available |
+| An engine lacks safe 64-bit deserialize or validate | medium (croaring-rs) | high | Checked in M0 (S1): both have one, but they accept different payloads. The codec's own envelope walk defines what is accepted (DESIGN §8). Gate G2 |
+| C engine gets misaligned memory on libc-malloc servers (including ASAN builds) | certain on libc builds (M0) | high | Aligned allocator over `ValkeyAlloc` via `configure_custom_alloc` (DESIGN §10). Alignment is part of gate G3 |
 | Bake-off result is close or architecture-dependent | medium | low | Weights fixed before measuring. Rust engine wins ties within 5%. Engine can be switched later (portable RDB format) |
 | Maintaining two engines slows M1–M2 | medium | low | Thin trait, shared tests. Second engine demoted to CI-only after the decision |
 | Range operations (`NOT`, `CONVERT`, fill) on huge `len` explode memory | high without guard | high | `rbitmap.max-op-range-bits` cap (default 2^32 bits) |

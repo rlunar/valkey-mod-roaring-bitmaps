@@ -1,6 +1,6 @@
 # Design: valkey-mod-roaring-bitmaps
 
-Status: draft for review · Last updated: 2026-12-18 · Background: [ANALYSIS.md](ANALYSIS.md)
+Status: draft for review · Last updated: 2026-12-18 (M0 findings) · Background: [ANALYSIS.md](ANALYSIS.md) · M0: [M0-RESULTS.md](M0-RESULTS.md)
 
 ## 1. Goals and non-goals
 
@@ -223,19 +223,41 @@ plus `len`, so it doesn't depend on which containers are used.
 ## 8. Validating untrusted payloads
 
 Applies to `RB.IMPORT`, RDB load, `RESTORE`, full sync, AOF replay and slot
-migration, always, regardless of `sanitize-dump-payload`:
+migration, always, regardless of `sanitize-dump-payload`. M0 showed that the
+engines' own deserializers accept different payloads, and neither is enough
+alone ([M0-RESULTS](M0-RESULTS.md#g2-payload-validation)). croaring accepts
+trailing bytes. roaring-rs accepts 64-bit buckets out of order or repeated,
+and on a duplicate it silently keeps only the last bucket. So
+`codec::decode_validated` checks the bytes itself before any engine sees them:
 
-1. **Size:** the size declared in the header equals the payload size. No
-   truncation, no trailing bytes.
-2. **Bounded deserialization:** CRoaring `*_portable_deserialize_safe` (or
-   roaring-rs `deserialize_from`). Never `*_unchecked`.
-3. **Structural validation** (CRoaring `*_internal_validate`, built into
-   roaring-rs `deserialize_from`): sorted unique keys, no
-   empty containers, valid cardinalities, and runs that are sorted, don't
-   overlap and stay inside their chunk.
-4. **Domain:** `max < 2^63`, and `max < len·8` when `len` is supplied.
-5. **Run containers:** after loading, convert any run container with more than
-   2,047 runs (core §2.4 rule) so a container's memory stays bounded.
+1. **Envelope walk** (engine-independent). One strict pass over the bytes
+   that allocates nothing in proportion to declared sizes. It rejects:
+   - truncation, trailing bytes, impossible counts and bad cookies;
+   - 64-bit buckets, container keys or array values not in strictly
+     increasing order;
+   - a bitset whose popcount differs from its descriptor;
+   - run containers with zero, overlapping, adjacent or out-of-chunk runs.
+
+   It returns the cardinality, the max and the largest run count.
+2. **Bounded deserialization**, as a second line of defense: CRoaring
+   `*_portable_deserialize_safe` + `*_internal_validate` (C engine), or
+   roaring-rs `deserialize_from` (Rust engine). Never `*_unchecked`.
+3. **Domain:** `max < 2^63`, and `max < len·8` when `len` is supplied.
+4. **Normalize:** drop empty 64-bit buckets, and convert any run container
+   with more than 2,047 runs (core §2.4 rule) so a container's memory stays
+   bounded.
+
+The acceptance set is CRoaring's, which is also what core `BITIMPORT`
+accepts (`deserializeRoaring` in #5344). Two non-canonical shapes are
+therefore accepted:
+
+- a run container whose descriptor cardinality disagrees with its runs (the
+  runs are authoritative);
+- an empty 64-bit bucket, which is dropped.
+
+The 32-bit header's offsets aren't checked, because both engines and core
+ignore them. Output is always canonical. A 3M-payload mutation differential
+found no payload that the two engines' validated pipelines disagree on.
 
 Failures: `RB.IMPORT` → `ERR invalid Roaring bitmap payload` and the key is
 unchanged. RDB, `RESTORE` and full sync → treated as corrupt data, the same as
@@ -262,10 +284,13 @@ other types.
 ## 10. Memory
 
 - **Allocator:** `allocator: (ValkeyAlloc, ValkeyAlloc)`. The Rust engine
-  allocates through it with no extra step. The C engine also calls
-  `croaring::configure_rust_alloc()` at module load, so every CRoaring
-  allocation is a Valkey allocation too. Either way, `INFO memory` and
-  `maxmemory` are exact (bake-off gate G3).
+  allocates through it with no extra step. The C engine installs an aligned
+  allocator at module load with `croaring::configure_custom_alloc`. That
+  allocator over-allocates from `ValkeyAlloc` and aligns by hand, because
+  CRoaring needs 32- or 64-byte-aligned bitset words and `ValkeyAlloc` only
+  provides that alignment on jemalloc servers (M0, G3). Either way, every
+  allocation is a Valkey allocation, `INFO memory` and `maxmemory` are exact,
+  and alignment holds on both jemalloc and libc servers (bake-off gate G3).
 - **`MEMORY USAGE`:** the `mem_usage` callback estimates struct size plus,
   per container, the type's payload bytes plus fixed overhead, using engine
   statistics. The estimate is calibrated in tests against `used_memory` before
@@ -336,8 +361,8 @@ version features where possible. Redis compatibility is not a goal.
 | Property (proptest) | random operation sequences against a reference model (`BTreeSet<u64>` + `len`), run on **both engines**. Cross-check: each engine decodes the other's portable output to the same set |
 | **Differential (integration)** | random sequences sent to a string key and to an `RB.` key on a real server, with identical replies required (offsets < 2^32). This is the core-parity contract |
 | Integration (Python, valkey-test-framework, as in valkey-bloom) | persistence (`SAVE`/`DEBUG RELOAD`/restart), AOF rewrite, `DUMP`/`RESTORE`, replication (incl. diskless async load), cluster + `CLUSTER MIGRATESLOTS`, keyspace events, ACL categories, `MULTI`, Lua, `COPY`/`RENAME`, `MEMORY USAGE` vs `DEL` delta, defrag, lazy free, limits |
-| Interop fixtures | payloads produced by CRoaring, Java, Go, Python (pyroaring), roaring-rs, checked in under `tests/fixtures/` |
-| Fuzzing | `cargo-fuzz` on `codec::decode_validated` and `args`. Mutated `RB.IMPORT`/`RESTORE` against an ASAN/UBSAN Valkey build in CI nightly |
+| Interop fixtures | PORTABLE64 payloads from croaring, roaring-rs, pyroaring and Java (`Roaring64NavigableMap`, `Roaring64Bitmap`) in `tests/fixtures/portable64/` (M0). Go and 32-bit PORTABLE fixtures still to add |
+| Fuzzing | `cargo-fuzz` on `codec::decode_validated` and `args`, with M0's crafted matrix and mutation differential as seeds. Mutated `RB.IMPORT`/`RESTORE` against an ASAN/UBSAN Valkey build in CI nightly. Those builds use libc malloc, which is why the C engine's aligned allocator (§10) is required |
 | Benchmarks | engine bake-off (§16). For context only: strings, the core PR branch, fjmaco/valkey-roaring and Redis 8.12 on the core PR §9 datasets, with server-side `commandstats` |
 
 CI (GitHub Actions): fmt, clippy `-D warnings`, `cargo deny`, and unit and
@@ -369,8 +394,8 @@ no cost to what is measured.
 | Gate | Requirement |
 |---|---|
 | G1 | Unit, property and differential suites pass |
-| G2 | Every external payload gets bounded deserialization and structural validation (§8). No unchecked path |
-| G3 | Every allocation goes through `ValkeyAlloc`: `used_memory` returns to its baseline after `DEL` / `FLUSHALL` |
+| G2 | Every external payload goes through the envelope walk, then bounded deserialization and validation (§8). No unchecked path. The mutation differential finds no payload the engines disagree on |
+| G3 | Every allocation goes through `ValkeyAlloc`: `used_memory` returns to its baseline after `DEL` / `FLUSHALL`. Allocations honor the requested alignment on jemalloc and libc servers |
 | G4 | Only the module entry points are exported (symbol check) |
 | G5 | Builds on stable Rust for linux x86_64 and aarch64 |
 
@@ -432,7 +457,8 @@ recorded), on x86_64 (AVX2/AVX-512 present) and aarch64 (NEON).
 ## 17. Build and release
 
 - `cargo build --release` produces `target/release/librbitmap.so`. Load it with
-  `--loadmodule` or `MODULE LOAD`.
+  `--loadmodule` or `MODULE LOAD`. Building needs libclang, because
+  valkey-module generates its bindings with bindgen.
 - Features: `engine-croaring` / `engine-roaring` (mutually exclusive, enforced
   with `compile_error!`; the default is set by the bake-off),
   `min-valkey-compatibility-version-8-0` (default), `enable-system-alloc`
@@ -444,7 +470,7 @@ recorded), on x86_64 (AVX2/AVX-512 present) and aarch64 (NEON).
 
 | Milestone | Scope | Exit criteria |
 |---|---|---|
-| **M0: Design + engine gates** | Review these docs. **S1:** check both engines against gates G2–G5 early: croaring 2.9 `Bitmap64` portable serialize, safe deserialize and validate, `configure_rust_alloc` with `ValkeyAlloc`, symbol visibility; roaring-rs `RoaringTreemap` portable 64-bit round trip and validated deserialize. **S2:** cross-language PORTABLE64 fixtures | Both engines clear the early gates, or the blocker is documented. Fixtures pass |
+| **M0: Design + engine gates** | Review these docs. **S1:** check both engines against gates G2–G5 early: croaring 2.9 `Bitmap64` portable serialize, safe deserialize and validate, `configure_rust_alloc` with `ValkeyAlloc`, symbol visibility; roaring-rs `RoaringTreemap` portable 64-bit round trip and validated deserialize. **S2:** cross-language PORTABLE64 fixtures | Both engines clear the early gates, or the blocker is documented. Fixtures pass. **Status:** done on aarch64. Both engines stay in. x86_64 runs in CI ([M0-RESULTS](M0-RESULTS.md)) |
 | **M1: Skeleton (both engines)** | Cargo project, `valkey_module!`, `RoaringEngine` trait + both implementations, type + RDB/free/copy/mem_usage/digest, `RB.SETBIT`, `RB.GETBIT`, `RB.BITCOUNT` (no range), `RB.INFO`, CI matrix × engine | Both builds load on 8.1–9.2 and survive restart and replication |
 | **M2: Core parity + bake-off** | Ranges, `RB.BITPOS`, `RB.BITOP`, `RB.IMPORT`/`RB.EXPORT`/`RB.CONVERT`, AOF rewrite, events, configs, INFO, differential suite, all on both engines. Then run the bake-off (§16) | Differential suite green on both. `docs/ENGINE-DECISION.md` merged and default engine set |
 | **M3: Hardening (chosen engine)** | Fuzzing, defrag, lazy free, slot migration, forkless, limits, `COMMAND DOCS`, published comparisons with strings, the core PR, fjmaco and Redis 8.12 | No fuzz crashes for 72h of CPU time. Benchmarks published |

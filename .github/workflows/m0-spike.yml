@@ -1,0 +1,87 @@
+# M0 spike: engine gates G2-G5 and PORTABLE64 fixtures on x86_64 and aarch64.
+# See docs/M0-RESULTS.md. Replaced by the module CI in M1.
+name: m0-spike
+
+on:
+  push:
+    paths: ["spikes/**", "tests/fixtures/**", ".github/workflows/m0-spike.yml"]
+  pull_request:
+    paths: ["spikes/**", "tests/fixtures/**", ".github/workflows/m0-spike.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VALKEY_VERSION: 9.0.8
+  ROARING_JAVA_VERSION: 1.6.32
+  ROARING_JAVA_SHA1: a489e09d0d1a1c3ab6d531ae8928b7b8e899e81b
+  PYROARING_VERSION: 1.2.0
+
+jobs:
+  gates:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: spikes/s1-engines
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq libclang-dev
+          rustup toolchain install stable --profile minimal && rustup default stable
+          uname -m && rustc --version && grep -o -m1 'avx512f\|avx2\|asimd' /proc/cpuinfo || true
+
+      - name: Cache Valkey build
+        id: valkey-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/valkey-bin
+          key: valkey-${{ env.VALKEY_VERSION }}-${{ matrix.os }}
+
+      - name: Build Valkey ${{ env.VALKEY_VERSION }}
+        if: steps.valkey-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          git clone -q --depth 1 --branch "$VALKEY_VERSION" https://github.com/valkey-io/valkey
+          make -C valkey -j"$(nproc)" BUILD_TLS=no valkey-server valkey-cli >/dev/null
+          mkdir -p ~/valkey-bin && cp valkey/src/valkey-server valkey/src/valkey-cli ~/valkey-bin/
+
+      - run: echo "$HOME/valkey-bin" >> "$GITHUB_PATH"
+
+      - name: G5 build + G2 payload differential (both engines)
+        run: ITERS=500000 cargo test --release --features engine-croaring,engine-roaring -- --nocapture --test-threads 1
+
+      - name: Build module variants
+        run: |
+          for v in "c:engine-croaring" "cnohook:engine-croaring,no-alloc-hook" "r:engine-roaring"; do
+            cargo build -q --release --features "${v#*:}" --target-dir "target/${v%%:*}"
+          done
+
+      - name: G4 exported symbols
+        run: scripts/g4_symbols.sh target/c/release/libs1_engines.so target/cnohook/release/libs1_engines.so target/r/release/libs1_engines.so
+
+      - name: G3 allocator routing
+        run: |
+          scripts/g3_alloc.sh croaring=target/c/release/libs1_engines.so \
+            croaring-nohook=target/cnohook/release/libs1_engines.so roaring-rs=target/r/release/libs1_engines.so
+
+      - name: S2 fixtures, Rust readers
+        run: cargo run -q --release --features engine-croaring,engine-roaring --example s2_fixtures -- verify ../../tests/fixtures/portable64
+
+      - name: S2 fixtures, pyroaring reader
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" -q install "pyroaring==$PYROARING_VERSION"
+          "$RUNNER_TEMP/py/bin/python" -I ../../tests/fixtures/portable64/producers/pyroaring_fixtures.py verify ../../tests/fixtures/portable64
+
+      - name: S2 fixtures, Java readers
+        run: |
+          jar="$RUNNER_TEMP/RoaringBitmap-$ROARING_JAVA_VERSION.jar"
+          curl -sfL -o "$jar" "https://repo1.maven.org/maven2/org/roaringbitmap/RoaringBitmap/$ROARING_JAVA_VERSION/RoaringBitmap-$ROARING_JAVA_VERSION.jar"
+          echo "$ROARING_JAVA_SHA1  $jar" | sha1sum -c -
+          java -cp "$jar" ../../tests/fixtures/portable64/producers/JavaFixtures.java verify ../../tests/fixtures/portable64
