@@ -49,7 +49,9 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           git clone -q --depth 1 --branch "$VALKEY_VERSION" https://github.com/valkey-io/valkey
-          make -C valkey -j"$(nproc)" BUILD_TLS=no valkey-server valkey-cli >/dev/null
+          # Default target: naming several targets with -j runs the deps
+          # (jemalloc configure) once per target, concurrently, and they race.
+          make -C valkey -j"$(nproc)" BUILD_TLS=no >/dev/null
           mkdir -p ~/valkey-bin && cp valkey/src/valkey-server valkey/src/valkey-cli ~/valkey-bin/
 
       - run: echo "$HOME/valkey-bin" >> "$GITHUB_PATH"
