@@ -1,0 +1,28 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Build and test artifacts
+/build/
+/tests/build/
+/test-data/
+/fuzz/artifacts/
+/fuzz/corpus/
+/fuzz/target/
+*.so
+*.dylib
+*.rdb
+*.aof
+appendonlydir/
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Local agent settings
+.claude/settings.local.json
