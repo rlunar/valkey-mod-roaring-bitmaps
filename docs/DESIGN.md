@@ -43,6 +43,9 @@ Status: draft for review · Last updated: 2026-12-18 (M0 findings) · Background
 
 ## 3. Architecture
 
+Diagrams (system context, components, payload pipeline) in ASCII, Mermaid and
+D3: [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ```
 Client ─► Valkey server ─► rbitmap module (cdylib)
                               ├── commands/*  parse ─► validate ─► mutate ─► reply ─► replicate ─► notify
@@ -474,7 +477,7 @@ recorded), on x86_64 (AVX2/AVX-512 present) and aarch64 (NEON).
 
 | Milestone | Scope | Exit criteria |
 |---|---|---|
-| **M0: Design + engine gates** | Review these docs. **S1:** check both engines against gates G2–G5 early: croaring 2.9 `Bitmap64` portable serialize, safe deserialize and validate, `configure_rust_alloc` with `ValkeyAlloc`, symbol visibility; roaring-rs `RoaringTreemap` portable 64-bit round trip and validated deserialize. **S2:** cross-language PORTABLE64 fixtures | Both engines clear the early gates, or the blocker is documented. Fixtures pass. **Status:** done on aarch64. Both engines stay in. x86_64 runs in CI ([M0-RESULTS](M0-RESULTS.md)) |
+| **M0: Design + engine gates** | Review these docs. **S1:** check both engines against gates G2–G5 early: croaring 2.9 `Bitmap64` portable serialize, safe deserialize and validate, `configure_rust_alloc` with `ValkeyAlloc`, symbol visibility; roaring-rs `RoaringTreemap` portable 64-bit round trip and validated deserialize. **S2:** cross-language PORTABLE64 fixtures | Both engines clear the early gates, or the blocker is documented. Fixtures pass. **Status:** done on x86_64 and aarch64. Both engines stay in ([M0-RESULTS](M0-RESULTS.md)) |
 | **M1: Skeleton (both engines)** | Cargo project, `valkey_module!`, `RoaringEngine` trait + both implementations, type + RDB/free/copy/mem_usage/digest, `RB.SETBIT`, `RB.GETBIT`, `RB.BITCOUNT` (no range), `RB.INFO`, CI matrix × engine | Both builds load on 9.0–9.2 and survive restart and replication |
 | **M2: Core parity + bake-off** | Ranges, `RB.BITPOS`, `RB.BITOP`, `RB.IMPORT`/`RB.EXPORT`/`RB.CONVERT`, AOF rewrite, events, configs, INFO, differential suite, all on both engines. Then run the bake-off (§16) | Differential suite green on both. `docs/ENGINE-DECISION.md` merged and default engine set |
 | **M3: Hardening (chosen engine)** | Fuzzing, defrag, lazy free, slot migration, forkless, limits, `COMMAND DOCS`, published comparisons with strings, the core PR, fjmaco and Redis 8.12 | No fuzz crashes for 72h of CPU time. Benchmarks published |

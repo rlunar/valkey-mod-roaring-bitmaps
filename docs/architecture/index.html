@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>valkey-mod-roaring-bitmaps · architecture</title>
+<style>
+  :root {
+    --surface: #ffffff; --text: #191919; --muted: #666666; --line: #9c9c9c; --ext: #b3b3b3;
+    --module: #257de0; --engine: #f47230; --check: #00b894;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919; --text: #efefef; --muted: #9c9c9c; --line: #707070; --ext: #5c5c5c;
+      --module: #338ced; --engine: #e76624; --check: #00a888;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 48px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  h2 { font-size: 15px; font-weight: 600; margin: 40px 0 4px; }
+  p { margin: 0 0 8px; color: var(--muted); max-width: 72ch; }
+  a { color: inherit; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 14px 0 0; font-size: 12px; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px;
+         vertical-align: -2px; border: 2px solid var(--c); border-radius: 3px; }
+  .hint { min-height: 1.45em; margin: 6px 0 0; font-size: 13px; color: var(--text); }
+  svg { display: block; width: 100%; height: auto; }
+  .node rect.box { fill: var(--surface); stroke-width: 1.5; }
+  .node rect.tint { stroke: none; fill-opacity: 0.07; }
+  .node text { pointer-events: none; }
+  .node .t { fill: var(--text); font-size: 13px; font-weight: 600; }
+  .node .s { fill: var(--muted); font-size: 11px; }
+  .node:focus { outline: none; }
+  .node:focus rect.box { stroke-width: 2.5; }
+  .edge path { fill: none; stroke: var(--line); stroke-width: 1.25; }
+  .edge.dashed path { stroke-dasharray: 4 3; }
+  .edge text { fill: var(--muted); font-size: 11px; paint-order: stroke; stroke: var(--surface);
+               stroke-width: 4px; stroke-linejoin: round; }
+  .marker { fill: var(--line); }
+  .node, .edge { transition: opacity 120ms; }
+  .dim { opacity: 0.18; }
+  footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>valkey-mod-roaring-bitmaps · architecture</h1>
+  <p>Planned design (built in M1). Hover or tab to a box to see what it does and what it connects to.
+     Text versions: <a href="../ARCHITECTURE.md">ARCHITECTURE.md</a> (ASCII and Mermaid) ·
+     Details: <a href="../DESIGN.md">DESIGN.md</a></p>
+  <div class="legend" aria-label="Legend">
+    <span style="--c: var(--module)">module code</span>
+    <span style="--c: var(--engine)">engine</span>
+    <span style="--c: var(--check)">payload validation</span>
+    <span style="--c: var(--ext)">outside the module</span>
+  </div>
+
+  <h2>1. System context</h2>
+  <p>Loaded into Valkey 9.0+. Applications use <code>RB.*</code> commands and exchange bitmaps with any
+     Roaring library. Persistence, replication and atomic slot migration go through the type's callbacks.</p>
+  <svg id="context" role="img" aria-label="System context diagram"></svg>
+  <p class="hint" id="context-hint" aria-live="polite"></p>
+
+  <h2>2. Module components</h2>
+  <p>Planned crate layout. Only <code>engine/</code> knows which engine is compiled in. Every allocation
+     goes through ValkeyAlloc, so INFO memory and maxmemory stay exact.</p>
+  <svg id="components" role="img" aria-label="Module components diagram"></svg>
+  <p class="hint" id="components-hint" aria-live="polite"></p>
+
+  <h2>3. Untrusted payloads</h2>
+  <p>Every external payload goes through the same four steps, whatever <code>sanitize-dump-payload</code> is set to.
+     Step 1 decides what is accepted, so both engines accept exactly the same payloads.</p>
+  <svg id="payloads" role="img" aria-label="Untrusted payload pipeline diagram"></svg>
+  <p class="hint" id="payloads-hint" aria-live="polite"></p>
+
+  <footer>Colors: the first three validated categorical slots of the reference palette, plus neutral gray.
+    Identity is also carried by the legend and every box's label.</footer>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"
+        integrity="sha384-CjloA8y00+1SDAUkjs099PVfnY2KmDC2BZnws9kh8D/lX1s46w6EPhpXdqMfjK6i"
+        crossorigin="anonymous"></script>
+<script>
+// Each view: a fixed layered layout (x, y = box center, viewBox units).
+// Edge options: x (vertical edge at that x), dashed, label, lx/ly (label offset).
+const VIEWS = {
+  context: {
+    w: 940, h: 430,
+    nodes: [
+      { id: "apps", g: "ext", x: 470, y: 40, w: 420, t: "Applications",
+        s: ["any Roaring library: C, Java, Go, Python, Rust"],
+        d: "Clients use RB.* commands. Bitmaps travel as PORTABLE (32-bit) or PORTABLE64 payloads, which every Roaring library reads and writes." },
+      { id: "server", g: "ext", x: 470, y: 205, w: 640, h: 130, container: true, t: "Valkey server 9.0+",
+        d: "Valkey 9.0 or later (D11). Atomic slot migration is always available." },
+      { id: "mod", g: "module", x: 470, y: 218, w: 520, t: "rbitmap module (Rust cdylib)",
+        s: ["type rb-bitmap", "RB.SETBIT · GETBIT · BITCOUNT · BITPOS · BITOP · IMPORT · EXPORT · CONVERT · INFO"],
+        d: "Core-aligned commands with 64-bit offsets: RB.<CMD> on a roaring key replies exactly like <CMD> on a string holding the same bits." },
+      { id: "rdb", g: "ext", x: 230, y: 385, w: 150, t: "RDB / AOF",
+        d: "RDB stores the PORTABLE64 bytes plus len. AOF rewrite emits one RB.IMPORT per key." },
+      { id: "rep", g: "ext", x: 390, y: 385, w: 150, t: "Replicas",
+        d: "Every write is replicated verbatim. No result depends on the node or its configuration." },
+      { id: "cl", g: "ext", x: 550, y: 385, w: 150, t: "Cluster nodes",
+        d: "Atomic slot migration sends each key as one RB.IMPORT. RB.BITOP needs all keys in one slot." },
+      { id: "core", g: "ext", x: 710, y: 385, w: 150, t: "Core bitmap type", s: ["32-bit, if PR 5344 lands"],
+        d: "Migration path if the core type lands: RB.EXPORT key FORMAT PORTABLE, then BITIMPORT (offsets below 2^32)." },
+    ],
+    edges: [
+      { s: "apps", t: "mod", x: 470, label: "RB.* commands · PORTABLE / PORTABLE64 payloads", ly: -10 },
+      { s: "server", t: "rdb", x: 230, label: "save · load · rewrite", lx: 0 },
+      { s: "server", t: "rep", x: 390, label: "replicate verbatim" },
+      { s: "server", t: "cl", x: 550, label: "atomic slot migration" },
+      { s: "mod", t: "core", x: 710, dashed: true, label: "RB.EXPORT → BITIMPORT" },
+    ],
+  },
+  components: {
+    w: 940, h: 620,
+    nodes: [
+      { id: "server", g: "ext", x: 470, y: 36, w: 760, h: 40, t: "Valkey server (module API)",
+        d: "Calls the module's commands and the rb-bitmap type callbacks." },
+      { id: "lib", g: "module", x: 120, y: 140, w: 210, t: "lib.rs",
+        s: ["registration, version check ≥ 9.0", "configs, INFO metrics"],
+        d: "valkey_module! registration. Refuses servers below 9.0, sets module options (D10), installs the allocator, registers configs and the INFO section." },
+      { id: "cmd", g: "module", x: 440, y: 140, w: 280, t: "commands/*",
+        s: ["parse → validate → mutate", "→ reply → replicate → notify"],
+        d: "bit, bitop, io and info commands. Every write replicates verbatim and fires core's keyspace event names." },
+      { id: "dt", g: "module", x: 780, y: 140, w: 230, t: "datatype.rs",
+        s: ["rb-bitmap: RDB, AOF rewrite,", "copy, free, digest, defrag"],
+        d: "The rb-bitmap type callbacks: RDB save/load, AOF rewrite, copy, free (lazy-free effort), mem_usage, digest and defrag." },
+      { id: "args", g: "module", x: 330, y: 260, w: 160, t: "args.rs", s: ["offsets, ranges, BYTE | BIT"],
+        d: "Argument parsing with core-identical error strings: offsets up to 2^63 − 1, inclusive and negative ranges, BYTE | BIT units." },
+      { id: "val", g: "module", x: 530, y: 260, w: 180, t: "value.rs", s: ["RbValue { bits, len }"],
+        d: "The value: the engine bitmap plus len, the byte length of the equivalent string. Invariants are checked in debug builds and on every load." },
+      { id: "codec", g: "check", x: 780, y: 260, w: 230, t: "codec.rs", s: ["envelope walk · PORTABLE(64)"],
+        d: "The only way in for external bytes: an engine-independent envelope walk, then bounded deserialization, domain checks and normalization." },
+      { id: "eng", g: "engine", x: 530, y: 370, w: 210, t: "engine/", s: ["RoaringEngine trait"],
+        d: "Static dispatch over one engine per build, chosen by cargo feature. The only engine-aware code." },
+      { id: "cr", g: "engine", x: 410, y: 470, w: 200, t: "croaring.rs", s: ["C · CRoaring Bitmap64"],
+        d: "C engine: CRoaring's 64-bit ART bitmap with SIMD. Needs its own aligned allocator (M0, G3)." },
+      { id: "rr", g: "engine", x: 650, y: 470, w: 200, t: "roaring_rs.rs", s: ["Rust · RoaringTreemap"],
+        d: "Rust engine: roaring-rs, a BTreeMap of 32-bit bitmaps. Pure safe Rust, no C toolchain." },
+      { id: "alloc", g: "ext", x: 470, y: 575, w: 760, t: "ValkeyAlloc + aligned allocator for CRoaring",
+        s: ["→ server zmalloc · exact INFO memory and maxmemory"],
+        d: "Global allocator is ValkeyAlloc. The C engine allocates through a wrapper that over-allocates and aligns by hand, because ValkeyAlloc is only aligned on jemalloc servers." },
+    ],
+    edges: [
+      { s: "server", t: "lib", x: 120, label: "OnLoad" },
+      { s: "server", t: "cmd", x: 440, label: "RB.* commands" },
+      { s: "server", t: "dt", x: 780, label: "type callbacks" },
+      { s: "cmd", t: "args" },
+      { s: "cmd", t: "val" },
+      { s: "cmd", t: "codec", label: "RB.IMPORT / EXPORT", lx: 16, ly: -6 },
+      { s: "dt", t: "codec", x: 780, label: "RDB · AOF · RESTORE" },
+      { s: "val", t: "eng", x: 530, label: "bits" },
+      { s: "codec", t: "eng", label: "bounded deserialize", lx: 34, ly: 6 },
+      { s: "eng", t: "cr", label: "engine-croaring", lx: -58 },
+      { s: "eng", t: "rr", label: "engine-roaring", lx: 56 },
+      { s: "lib", t: "alloc", x: 120, label: "installs" },
+      { s: "cr", t: "alloc", x: 410 },
+      { s: "rr", t: "alloc", x: 650 },
+    ],
+  },
+  payloads: {
+    w: 940, h: 300,
+    nodes: [
+      { id: "src", g: "ext", x: 95, y: 80, w: 170, t: "Sources",
+        s: ["RB.IMPORT", "RDB load · RESTORE", "full sync", "AOF replay", "atomic slot migration"],
+        d: "Every path that brings bytes from outside the process. Always validated, whatever sanitize-dump-payload is set to." },
+      { id: "s1", g: "check", x: 285, y: 80, w: 165, t: "1 · Envelope walk",
+        s: ["engine-independent", "exact size · ordering", "popcounts · runs"],
+        d: "One strict pass that allocates nothing in proportion to declared sizes. Its acceptance set is CRoaring's, which is core BITIMPORT's." },
+      { id: "s2", g: "engine", x: 460, y: 80, w: 165, t: "2 · Deserialize",
+        s: ["bounded, by the engine", "CRoaring _safe + validate", "roaring-rs checked"],
+        d: "Second line of defense: the engine's own bounded deserializer and validation. Never an unchecked path." },
+      { id: "s3", g: "check", x: 635, y: 80, w: 165, t: "3 · Domain", s: ["max < 2^63", "max < len × 8"],
+        d: "Offsets stay RESP integers (D4), and the bits fit the declared length when LEN is given." },
+      { id: "s4", g: "check", x: 810, y: 80, w: 165, t: "4 · Normalize", s: ["drop empty buckets", "convert > 2047 runs"],
+        d: "Output is always canonical. Run containers larger than a bitset are converted, as core does." },
+      { id: "out", g: "module", x: 810, y: 245, w: 180, t: "RbValue { bits, len }",
+        d: "The loaded value. Re-exports are canonical and byte-identical across engines (M0)." },
+      { id: "rej", g: "ext", x: 460, y: 245, w: 330, t: "Rejected",
+        s: ["ERR invalid Roaring bitmap payload (key unchanged)", "or a load error (RDB, RESTORE, full sync)"],
+        d: "RB.IMPORT replies with the core error text and leaves the key as it was. Loads treat the payload as corrupt data." },
+    ],
+    edges: [
+      { s: "src", t: "s1" },
+      { s: "s1", t: "s2" },
+      { s: "s2", t: "s3" },
+      { s: "s3", t: "s4" },
+      { s: "s4", t: "out", x: 810 },
+      { s: "s1", t: "rej", dashed: true },
+      { s: "s2", t: "rej", x: 460, dashed: true, label: "reject" },
+      { s: "s3", t: "rej", dashed: true },
+    ],
+  },
+};
+
+const LINE = 16, PAD = 12;
+const height = n => n.h ?? (PAD * 2 + LINE * (1 + (n.s?.length ?? 0)) - 2);
+const box = n => ({ x0: n.x - n.w / 2, x1: n.x + n.w / 2, y0: n.y - height(n) / 2, y1: n.y + height(n) / 2 });
+
+// Point on n's border along the ray from its center toward (px, py).
+function clip(n, px, py) {
+  const dx = px - n.x, dy = py - n.y, hw = n.w / 2, hh = height(n) / 2;
+  const k = Math.min(dx ? hw / Math.abs(dx) : Infinity, dy ? hh / Math.abs(dy) : Infinity);
+  return [n.x + dx * k, n.y + dy * k];
+}
+
+function endpoints(e, byId) {
+  const a = byId[e.s], b = byId[e.t];
+  if (e.x !== undefined) {                       // vertical edge at x
+    const down = b.y > a.y;
+    return [[e.x, down ? box(a).y1 : box(a).y0], [e.x, down ? box(b).y0 : box(b).y1]];
+  }
+  return [clip(a, b.x, b.y), clip(b, a.x, a.y)];
+}
+
+function draw(id, view) {
+  const byId = Object.fromEntries(view.nodes.map(n => [n.id, n]));
+  const svg = d3.select("#" + id).attr("viewBox", `0 0 ${view.w} ${view.h}`);
+  const hint = d3.select(`#${id}-hint`);
+  const idle = "Hover or tab to a box.";
+  hint.text(idle);
+
+  svg.append("defs").append("marker")
+    .attr("id", `${id}-arrow`).attr("viewBox", "0 0 10 10").attr("refX", 10).attr("refY", 5)
+    .attr("markerWidth", 7).attr("markerHeight", 7).attr("orient", "auto-start-reverse")
+    .append("path").attr("class", "marker").attr("d", "M0,0 L10,5 L0,10 z");
+
+  // Containers first, so their contents draw on top.
+  const order = [...view.nodes].sort((a, b) => (b.container ? 1 : 0) - (a.container ? 1 : 0));
+
+  const nodes = svg.append("g").selectAll("g").data(order).join("g")
+    .attr("class", "node").attr("tabindex", 0)
+    .attr("role", "group").attr("aria-label", n => `${n.t}. ${n.d}`);
+  nodes.append("title").text(n => n.d);
+  nodes.append("rect").attr("class", "box")
+    .attr("x", n => box(n).x0).attr("y", n => box(n).y0)
+    .attr("width", n => n.w).attr("height", height).attr("rx", 6)
+    .style("stroke", n => `var(--${n.g})`);
+  nodes.filter(n => n.g !== "ext").append("rect").attr("class", "tint")
+    .attr("x", n => box(n).x0).attr("y", n => box(n).y0)
+    .attr("width", n => n.w).attr("height", height).attr("rx", 6)
+    .style("fill", n => `var(--${n.g})`);
+  nodes.append("text").attr("class", "t")
+    .attr("x", n => n.container ? box(n).x0 + 12 : n.x)
+    .attr("y", n => box(n).y0 + PAD + 11)
+    .attr("text-anchor", n => n.container ? "start" : "middle")
+    .text(n => n.t);
+  nodes.each(function (n) {
+    (n.s ?? []).forEach((line, i) => d3.select(this).append("text").attr("class", "s")
+      .attr("x", n.x).attr("y", box(n).y0 + PAD + 11 + LINE * (i + 1))
+      .attr("text-anchor", "middle").text(line));
+  });
+
+  const edges = svg.insert("g", "g").selectAll("g").data(view.edges).join("g")
+    .attr("class", e => "edge" + (e.dashed ? " dashed" : ""));
+  edges.append("path")
+    .attr("d", e => { const [p, q] = endpoints(e, byId); return `M${p[0]},${p[1]} L${q[0]},${q[1]}`; })
+    .attr("marker-end", `url(#${id}-arrow)`);
+  edges.filter(e => e.label).append("text")
+    .attr("x", e => { const [p, q] = endpoints(e, byId); return (p[0] + q[0]) / 2 + (e.lx ?? (e.x !== undefined ? 6 : 0)); })
+    .attr("y", e => { const [p, q] = endpoints(e, byId); return (p[1] + q[1]) / 2 + 4 + (e.ly ?? 0); })
+    .attr("text-anchor", e => e.x !== undefined && e.lx === undefined ? "start" : "middle")
+    .text(e => e.label);
+
+  // Hover / focus: keep the node, its edges and its neighbors; dim the rest.
+  function focus(n) {
+    const keep = new Set([n.id]);
+    view.edges.forEach(e => { if (e.s === n.id) keep.add(e.t); if (e.t === n.id) keep.add(e.s); });
+    // A container keeps what it contains; contained nodes keep their container.
+    view.nodes.filter(m => m.container).forEach(c => {
+      const inside = m => m !== c && box(m).x0 >= box(c).x0 && box(m).x1 <= box(c).x1 && box(m).y0 >= box(c).y0 && box(m).y1 <= box(c).y1;
+      if (keep.has(c.id)) view.nodes.filter(inside).forEach(m => keep.add(m.id));
+      if (view.nodes.some(m => inside(m) && m.id === n.id)) keep.add(c.id);
+    });
+    nodes.classed("dim", m => !keep.has(m.id));
+    edges.classed("dim", e => e.s !== n.id && e.t !== n.id);
+    hint.text(`${n.t}: ${n.d}`);
+  }
+  function blur() { nodes.classed("dim", false); edges.classed("dim", false); hint.text(idle); }
+  nodes.on("mouseenter focus", (_, n) => focus(n)).on("mouseleave blur", blur);
+}
+
+Object.entries(VIEWS).forEach(([id, view]) => draw(id, view));
+</script>
+</body>
+</html>

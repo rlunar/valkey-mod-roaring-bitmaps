@@ -5,7 +5,8 @@ as a module written in Rust on the official Valkey Rust SDK,
 [valkeymodule-rs](https://github.com/valkey-io/valkeymodule-rs).
 
 > **Status: design phase.** There is no module code yet. Start with the
-> [analysis](docs/ANALYSIS.md) and the [design](docs/DESIGN.md). The M0 engine
+> [analysis](docs/ANALYSIS.md), the [design](docs/DESIGN.md) and the
+> [architecture diagrams](docs/ARCHITECTURE.md). The M0 engine
 > checks and interop fixtures are in [M0-RESULTS](docs/M0-RESULTS.md).
 > Feedback is welcome in issues.
 
@@ -82,7 +83,7 @@ rb-bitmap
 
 | Milestone | Scope |
 |---|---|
-| M0 | Design review. Early safety and allocator checks on both engines. Cross-language format fixtures. **Done on aarch64**, x86_64 in CI ([results](docs/M0-RESULTS.md)) |
+| M0 | Design review. Early safety and allocator checks on both engines. Cross-language format fixtures. **Done** on x86_64 and aarch64 ([results](docs/M0-RESULTS.md)) |
 | M1 | Module skeleton on both engines: data type and RDB, `RB.SETBIT`/`GETBIT`/`BITCOUNT`/`INFO`, CI |
 | M2 | Core parity on both engines: ranges, `BITPOS`, `BITOP`, `IMPORT`/`EXPORT`/`CONVERT`, AOF, a differential test suite against strings. **Then the engine bake-off picks the default** |
 | M3 | Hardening on the chosen engine: fuzzing, defrag, slot migration, forkless, published benchmarks |

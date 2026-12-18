@@ -1,8 +1,7 @@
 # M0 results: engine gates (S1) and PORTABLE64 fixtures (S2)
 
-Status: S1 and S2 done on linux aarch64. On x86_64 (CI,
-`.github/workflows/m0-spike.yml`), G5 and G2 pass, and G3, G4 and S2 wait for
-the rerun after the fixes below · 2026-12-18 ·
+Status: S1 and S2 done on linux aarch64 and x86_64. All gates pass in CI
+(`.github/workflows/m0-spike.yml`, run 50248269613) · 2026-12-18 ·
 Design: [DESIGN.md](DESIGN.md) §16.1 and §18
 
 ## Summary
@@ -11,7 +10,7 @@ Design: [DESIGN.md](DESIGN.md) §16.1 and §18
 |---|---|---|
 | G2 validated payloads | **pass** with the envelope walker. Alone it accepts trailing bytes | **pass** with the envelope walker. Alone it accepts out-of-order and duplicate buckets |
 | G3 allocator routing | **pass** on jemalloc servers. **Fails the alignment contract on libc-malloc servers**, fix below | **pass** |
-| G4 exported symbols | **pass** on aarch64. x86_64 needed a link flag, rerun pending | **pass** on aarch64. x86_64 needed a link flag, rerun pending |
+| G4 exported symbols | **pass** (x86_64 needs a link flag, below) | **pass** (x86_64 needs a link flag, below) |
 | G5 stable Rust build | **pass** on aarch64 and x86_64 | **pass** on aarch64 and x86_64 |
 | S2 fixtures | reads all 55 files, writes the canonical bytes | reads all 55 files, writes the canonical bytes |
 
@@ -139,17 +138,26 @@ Rust links x86_64 linux with lld, which exports these symbols, while GNU ld on
 aarch64 doesn't. It's harmless in practice, because Valkey opens modules with
 `RTLD_LOCAL`, but it breaks the gate. The fix is in
 `spikes/s1-engines/build.rs`, which links with
-`-z start-stop-visibility=hidden` (accepted by both linkers). It's verified
-with GNU ld here, and the lld rerun is pending. The module needs the same
-flag (DESIGN §17).
+`-z start-stop-visibility=hidden` (accepted by both linkers), verified with
+GNU ld on aarch64 and lld on x86_64. The module needs the same flag
+(DESIGN §17).
 
 ## G5: build
 
-Stable Rust on linux aarch64 (here, 1.98.1, and the `ubuntu-24.04-arm`
-runner) and x86_64 (the `ubuntu-24.04` runner): both engines and all variants
-build, and the G2 differential (500k payloads) passes on both architectures.
-This host has no x86_64 C cross-compiler (croaring-sys compiles C) and no
-qemu, so x86_64 runs only in CI. Build note: `valkey-module` runs bindgen, so builds
+Stable Rust on linux aarch64 (1.98.1 here, and 1.100.1 on the
+`ubuntu-24.04-arm` runner) and on x86_64 (1.100.1 on `ubuntu-24.04`, with
+AVX2 and AVX-512): both engines and all variants build. CI runs every gate on
+both architectures against Valkey 9.0.8 (jemalloc), and all of them pass:
+
+- G2: the 500k-payload differential finds no disagreement and no panic.
+- G3: same numbers as here. On x86_64, croaring + hook is +63.4 MB and back
+  to +75 KB after clear, and the control is +0.05 MB.
+- G4: only the entry points are exported.
+- S2: all five readers decode all 55 files.
+
+CRoaring's AVX-512 paths therefore ran through G2, G3 and S2 on x86_64. This
+host has no x86_64 C cross-compiler (croaring-sys compiles C) and no qemu, so
+x86_64 runs only in CI. Build note: `valkey-module` runs bindgen, so builds
 need libclang (`libclang-dev` / `clang-libs`).
 
 ## S2: PORTABLE64 interop fixtures
@@ -177,7 +185,7 @@ property to test for.
 | # | Item | When |
 |---|---|---|
 | F1 | C engine aligned allocator via `configure_custom_alloc`. Add the alignment check to G3, on both jemalloc and libc servers | M1 |
-| F2 | Confirm G3, G4 and S2 on x86_64 in `.github/workflows/m0-spike.yml` (G5 and G2 already pass), including CRoaring's AVX2/AVX-512 paths | Next push |
+| F2 | ~~Confirm G3, G4 and S2 on x86_64~~ Done: all gates pass on x86_64 (AVX-512) and aarch64 in CI. Still open: alignment on a libc-malloc server on x86_64 with AVX-512, after F1 | M1 |
 | F3 | Port `spikes/s1-engines/src/envelope.rs` into `src/codec.rs`. Keep the crafted matrix and the mutation differential as unit and property tests | M1 |
 | F4 | Upstream reports (with the maintainer's OK): `ValkeyAlloc` alignment (valkeymodule-rs). `RoaringTreemap::deserialize_from` accepts out-of-order and duplicate buckets (roaring-rs) | After review |
 | F5 | Add Go `roaring64` and 32-bit PORTABLE fixtures (shared with core `BITIMPORT` tests) | M2 |
